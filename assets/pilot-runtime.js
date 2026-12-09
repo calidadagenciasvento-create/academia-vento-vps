@@ -23,6 +23,7 @@
     verifyCode(email,code){return this.call('verifyAccessCode',{email,code,cohort:config.cohort})},
     saveProgress(payload){return this.call('saveProgress',payload)},
     saveCourse(payload){return this.call('saveCourse',payload)},
+    listCourses(token){return this.call('listCourses',{token,cohort:config.cohort})},
     sendInvitations(){return this.call('sendPilotInvitations',{cohort:config.cohort})}
   };
   window.VentoPilotAPI=api;
@@ -36,10 +37,15 @@
   const requestButton=document.createElement('button');requestButton.type='button';requestButton.className='btn secondary pilot-request-code';requestButton.textContent=api.enabled?'Enviar código a mi correo':'Validar cuenta de prueba';loginButton.before(requestButton);
   const feedback=document.createElement('div');feedback.className='pilot-login-feedback';loginButton.after(feedback);
   const showFeedback=(message,tone='info')=>{feedback.className=`pilot-login-feedback ${tone}`;feedback.textContent=message};
+  async function syncCourses(token){
+    if(!api.enabled||!token||token==='demo'||!window.VentoCatalogSync)return;
+    try{const result=await api.listCourses(token);window.VentoCatalogSync.replace(result.courses||[])}catch(error){console.warn('No fue posible sincronizar el catálogo.',error)}
+  }
   function setIdentity(account,email,token='demo'){
     if(typeof roleMeta!=='undefined'&&roleMeta[account.role]){roleMeta[account.role].name=account.name;roleMeta[account.role].scope=account.scope}
     localStorage.setItem('ventoPilotIdentity',JSON.stringify({email,name:account.name,role:account.role,scope:account.scope,agency:account.agency||'',kind:account.kind,cohort:config.cohort,environment:config.environment,includeInOfficialMetrics:false,token}));
     document.querySelector(`[data-role="${account.role}"]`)?.click();
+    syncCourses(token);
   }
   requestButton.onclick=async()=>{
     const email=normalizeEmail(emailInput.value);if(!accounts[email])return showFeedback('Este correo no está dado de alta en la cohorte piloto.','error');
@@ -51,15 +57,12 @@
     if(!account)return showFeedback('Correo no registrado en el piloto.','error');if(!code)return showFeedback('Captura tu código temporal.','error');
     loginButton.disabled=true;try{let token='demo';if(api.enabled){token=(await api.verifyCode(email,code)).token}else if(code!==config.demoAccessCode){throw new Error('INVALID_CODE')}setIdentity(account,email,token);coreLogin();installPilotChrome()}catch{showFeedback('Código incorrecto o vencido. Solicita uno nuevo.','error')}finally{loginButton.disabled=false}
   };
-  function installPilotChrome(){if(document.querySelector('#pilotEnvironmentBanner'))return;const banner=document.createElement('div');banner.id='pilotEnvironmentBanner';banner.className='pilot-environment-banner';banner.innerHTML='<b>ENTORNO PILOTO</b><span>Cohorte PILOTO-LMS-001 · datos excluidos de indicadores oficiales</span>';document.querySelector('.main')?.prepend(banner);document.body.classList.add('pilot-environment')}
+  function installPilotChrome(){if(document.querySelector('#pilotEnvironmentBanner'))return;const banner=document.createElement('div');banner.id='pilotEnvironmentBanner';banner.className='pilot-environment-banner';banner.innerHTML='<b>ENTORNO PILOTO</b><span>Cohorte '+String(config.cohort||'PILOTO')+' · datos excluidos de indicadores oficiales</span>';document.querySelector('.main')?.prepend(banner);document.body.classList.add('pilot-environment')}
   const stored=(()=>{try{return JSON.parse(localStorage.getItem('ventoPilotIdentity'))}catch{return null}})();if(stored?.email&&accounts[stored.email])setIdentity(accounts[stored.email],stored.email,stored.token||'demo');
   window.addEventListener('vento:progress',event=>{const identity=JSON.parse(localStorage.getItem('ventoPilotIdentity')||'null');if(!identity||!api.enabled)return;api.saveProgress({token:identity.token,cohort:config.cohort,environment:config.environment,...event.detail}).catch(()=>{})});
-  document.addEventListener('submit',event=>{
-    if(event.target?.id!=='courseEditor'||!api.enabled)return;
-    const identity=JSON.parse(localStorage.getItem('ventoPilotIdentity')||'null');if(!identity?.token)return;
-    const data=Object.fromEntries(new FormData(event.target).entries());
-    api.saveCourse({token:identity.token,courseId:data.id,block:data.block,title:data.title,profiles:data.profile,duration:data.duration||'',modality:data.type,passingScore:'85/100',status:data.status==='review'?'En revisión':'Borrador',version:data.version,resourceUrl:data.resourceUrl||'',cohort:config.cohort,environment:config.environment}).then(result=>{
-      if(data.resourceUrl)return api.call('registerResource',{token:identity.token,courseId:result.courseId,version:data.version,type:data.type,driveUrl:data.resourceUrl,description:data.title});
-    }).catch(()=>{});
+  window.addEventListener('vento:catalog',event=>{
+    const identity=JSON.parse(localStorage.getItem('ventoPilotIdentity')||'null');if(!identity?.token||!api.enabled)return;
+    const changed=(event.detail?.courses||[]).filter(c=>c.id!=='pilot');
+    Promise.all(changed.map(data=>api.saveCourse({token:identity.token,courseId:data.id,block:data.block,title:data.title,profiles:data.profile,duration:data.duration||'',modality:data.type,passingScore:'85/100',status:data.status,version:data.version,cohort:config.cohort,environment:config.environment}).then(result=>data.resourceUrl?api.call('registerResource',{token:identity.token,courseId:result.courseId,version:data.version,type:data.type,driveUrl:data.resourceUrl,description:data.title,cohort:config.cohort}):result))).catch(()=>{});
   });
 })();
